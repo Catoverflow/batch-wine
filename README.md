@@ -30,7 +30,7 @@ Score = the berries' worth (condition 2, 1, 0 or -1) + 1 for two or more berries
 
 ## Install
 
-Copy the `BerryBottler` folder into the game's `Mods` folder, activate the mod in the game's mod list and restart.
+Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3848227969), or copy the `BerryBottler` folder into the game's `Mods` folder. Then activate the mod in the game's mod list and restart.
 
 ## Build
 
