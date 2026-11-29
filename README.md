@@ -1,0 +1,44 @@
+# Batch Wine
+
+![Batch Wine](demo.gif)
+
+A mod for Probably Stolen. Box-select berries and drop them on a wine bottle: that bottle and every other open wine bottle in the same container get berries, a set number each. Berries that are not needed stay where they were.
+
+批量酿酒：框选荧光莓并拖到一个酒瓶上，该酒瓶和同一容器里其他未发酵的酒瓶都会按设定数量分到莓果，用不完的莓果留在原处。
+
+With yeast in the selection, every bottle that has its berries gets yeast as well, and the ones that also have enough water start fermenting. A yeast packet is put into each bottle, with or without water, and used up at the start. The Yeast Bioreactor is never put in: it serves every bottle that has its water and stays where it was. Yeast selected alone does only this. Yeast that is not needed stays where it was.
+
+把酵母一起选中，莓果数量够的酒瓶还会分到酵母，其中水也够的直接开始发酵。普通酵母每瓶放入一包（水不够的也放），开始发酵时消耗；酵母生物反应器不会放进瓶里，只供水够的酒瓶使用，自身留在原处。只选酵母则只做这一步。用不上的酵母留在原处。
+
+## Settings
+
+- **Berries per bottle** (1 to 3, default 2). Three leave no room for a yeast packet; the bioreactor needs none.
+- **Best mix** (default on). Picks the berries for each bottle so it reaches the highest quality with the weakest berries that do. It counts the water already in the bottle and one yeast; a bottle without water yet is taken to get the purest.
+
+## How the game scores a bottle
+
+Score = the berries' worth (condition 2, 1, 0 or -1) + 1 for two or more berries + 1 for yeast + the water (+1 for the two purest tiers, then 0, -1, -2, -3).
+
+| Score | Quality |
+|---|---|
+| 6 and up | Master Vintage |
+| 5 | Reserve |
+| 3 to 4 | Production |
+| 2 | Homebrew |
+| 1 | Bucket Brew |
+| 0 and below | Undrinkable |
+
+## Install
+
+Copy the `BerryBottler` folder into the game's `Mods` folder, activate the mod in the game's mod list and restart.
+
+## Build
+
+Needs Mono's C# compiler (`csc` or `mcs`) and the game installed.
+
+```sh
+./build.sh            # builds into dist/BerryBottler
+./build.sh install    # also copies it into the game's Mods folder
+```
+
+Set `GAME_DIR` if the game is not in the default Steam library. Built for game version 1.0.0.16.

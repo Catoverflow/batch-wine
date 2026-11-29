@@ -1,0 +1,565 @@
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using UnityEngine;
+
+// Batch Wine
+//
+// Filling wine bottles one berry at a time is slow. With this mod a box selection of berries
+// dropped on a wine bottle is shared out: that bottle and every other open wine bottle in the
+// same container get berries, as many per bottle as the setting says, until the berries or the
+// bottles run out. Berries that are not needed stay where they were.
+//
+// What the game does when fermentation starts (WineHelper.StartFermentation):
+//
+//   score = berries' worth                      a berry's condition, where -1 counts 0 and -2 counts -1
+//         + 1 if there are two or more berries
+//         + 1 if there is yeast
+//         + the water's worth                   +1, +1, 0, -1, -2, -3 from the purest tier down
+//
+// and what the score makes of the wine (WineHelper.GetWineQualityTier):
+//
+//   6 and up Master Vintage, 5 Reserve, 3 and 4 Production, 2 Homebrew, 1 Bucket Brew, else Undrinkable
+//
+// So points above a step are wasted until the next step. With "Best mix" on, the mod picks the
+// berries for each bottle so that as many bottles as possible reach the highest step with the
+// weakest berries that do it. It counts the water already in the bottle and one yeast; a bottle
+// without water yet is taken to get the purest.
+//
+// The move itself is the game's: each berry goes into its bottle the way a drop would put it.
+//
+// Yeast in the selection is handed out as well, after the berries, to every bottle that has as
+// many berries as the setting says. A yeast packet is put into the bottle, one each; a bottle
+// with no room for one is left alone. A bottle that also has enough water then starts
+// fermenting, and the game uses the packet up. The Yeast Bioreactor is yeast that is not used
+// up (the game throws it back out of the bottle at the start), so it is never put in: it stays
+// where it was, and a bottle with enough water starts with what the bioreactor would have
+// given from inside, its yeast power and the point for yeast. Yeast that is not needed stays
+// where it was.
+namespace BerryBottler
+{
+	public class Mod : IMod
+	{
+		public const string ID = "berry_bottler";
+
+		public static bool enabled;
+
+		public void Init(ModManifest manifest)
+		{
+			Settings.Init();
+		}
+
+		public void OnEnable()
+		{
+			enabled = true;
+		}
+
+		public void OnDisable()
+		{
+			enabled = false;
+			Drop.suppress = false;
+		}
+	}
+
+	internal static class Settings
+	{
+		// A list of choices, not a number: the settings window draws a number as a slider that
+		// does not show its value.
+		private static readonly string[] COUNTS = { "1", "2", "3" };
+
+		public static ConfigEntry<string> perBottle;
+
+		public static ConfigEntry<bool> bestMix;
+
+		public static int PerBottle => (perBottle != null && int.TryParse(perBottle.Value, out int count)) ? Mathf.Clamp(count, 1, 3) : 2;
+
+		public static bool BestMix => bestMix == null || bestMix.Value;
+
+		public static void Init()
+		{
+			ModConfig config = ModConfig.For(Mod.ID);
+			perBottle = config.Define("PerBottle", "2", "Wine", () => L("cfg_per_bottle"), COUNTS, () => L("cfg_per_bottle_tip"), false);
+			bestMix = config.Define("BestMix", true, "Wine", () => L("cfg_best_mix"), () => L("cfg_best_mix_tip"), false);
+		}
+
+		private static string L(string key)
+		{
+			return ModHelper.GetLocalized(Mod.ID, key, new object[0]);
+		}
+	}
+
+	// ------------------------------------------------------------------ the game's wine rules
+
+	internal static class Wine
+	{
+		// The scores at which the wine steps up a quality, highest first.
+		public static readonly int[] STEPS = { 6, 5, 3, 2, 1 };
+
+		public static bool IsBerry(GameItem item)
+		{
+			return item != null && item.IsTag(WineHelper.BERRY_TAG) && item.IsTag(WineHelper.WINE_INGREDIENT_TAG);
+		}
+
+		// A wine bottle that has not started fermenting.
+		public static bool IsOpenBottle(GameItem item)
+		{
+			return item != null && item.IsTag(WineHelper.WINE_CONTAINER_TAG)
+				&& item.GetTagReadonly(WineHelper.WINE_CONTAINER_STATE).GetInt() == 0
+				&& GeneralHelper.IsItemOwned(item) && GeneralHelper.MayPlayerInsertInto(item);
+		}
+
+		// What a berry adds to the score.
+		public static int Worth(GameItem berry)
+		{
+			int condition = berry.GetTagReadonly(WineHelper.BERRY_CONDITION_INT).GetInt();
+			return (condition < 0) ? condition + 1 : condition;
+		}
+
+		// What the water adds. A bottle that is still dry is taken to get the purest.
+		public static int Water(GameItem bottle)
+		{
+			return (WaterHelper.GetCurrentCapacityML(bottle) > 0) ? WineHelper.GetWaterQualityScore(bottle) : 1;
+		}
+
+		// Yeast that the game hands back when fermentation starts.
+		public static bool IsBioreactor(GameItem item)
+		{
+			return item != null && item.IsTag(WineHelper.WINE_YEAST_TAG) && item.IsTag(WineHelper.WINE_YEAST_REUSABLE_TAG);
+		}
+
+		// Yeast that fermentation uses up.
+		public static bool IsYeastPacket(GameItem item)
+		{
+			return item != null && item.IsTag(WineHelper.WINE_YEAST_TAG) && !item.IsTag(WineHelper.WINE_YEAST_REUSABLE_TAG);
+		}
+
+		// How many berries a bottle holds. `yeast` is whether it holds yeast.
+		public static int Berries(GameItem bottle, out bool yeast)
+		{
+			int count = 0;
+			yeast = false;
+			foreach (GameItem inside in GraphUtils.FindAllChildrenType<GameItem>(bottle, null, null))
+			{
+				if (inside.IsTag(WineHelper.WINE_INGREDIENT_TAG))
+				{
+					count++;
+				}
+				yeast |= inside.IsTag(WineHelper.WINE_YEAST_TAG);
+			}
+			return count;
+		}
+
+		// Whether a bottle has the water fermentation needs.
+		public static bool HasWater(GameItem bottle)
+		{
+			return WaterHelper.GetCurrentCapacityML(bottle) >= WineHelper.FERMENTATION_MIN_ML;
+		}
+
+		// What the bottle's Start button does, minus its checks. True when it started.
+		public static bool Start(GameItem bottle)
+		{
+			WineHelper.StartFermentation(bottle);
+			return bottle.GetTagReadonly(WineHelper.WINE_CONTAINER_STATE).GetInt() != 0;
+		}
+
+		// Puts a yeast packet into a bottle. False when the bottle has no room for it.
+		public static bool PutIn(GameItem bottle, GameItem packet)
+		{
+			// TryAcceptAll returns what it could not place.
+			return packet.parentInventory != null && GraphUtils.TryAcceptAll(bottle, packet, 1) == 0;
+		}
+
+		// Starts a bottle with what the bioreactor would have given from inside it.
+		public static bool StartWithBioreactor(GameItem bottle, GameItem bioreactor)
+		{
+			int power = bioreactor.GetTagReadonly(WineHelper.WINE_YEAST_POWER_INT).GetInt();
+			bottle.ModifyTag(WineHelper.WINE_YEAST_POWER_INT, state => state.Enable().SetInt(power));
+			if (!Start(bottle))
+			{
+				bottle.ModifyTag(WineHelper.WINE_YEAST_POWER_INT, state => state.Disable());
+				return false;
+			}
+			bottle.ModifyTag(WineHelper.WINE_SCORE_INT, state => state.Enable().SetInt(state.GetInt() + 1));
+			return true;
+		}
+	}
+
+	internal sealed class Bottle
+	{
+		public GameItem item;
+
+		// Berries already inside, and how many more it is to get.
+		public int have;
+
+		public int need;
+
+		// The score without the new berries: what is inside, the water and one yeast.
+		public int score;
+
+		// Which of the dropped berries it gets, by their place in the selection.
+		public readonly List<int> give = new List<int>();
+
+		public bool planned;
+
+		// Its place in the filling order.
+		public int turn;
+
+		// The bonus for two or more berries, once the new ones are in.
+		public int Pair => (have + need >= 2) ? 1 : 0;
+
+		public static Bottle Read(GameItem item)
+		{
+			Bottle bottle = new Bottle { item = item };
+			bottle.score = item.GetTagReadonly(WineHelper.WINE_SCORE_INT).GetInt() + Wine.Water(item) + 1;
+			foreach (GameItem inside in GraphUtils.FindAllChildrenType<GameItem>(item, null, null))
+			{
+				if (inside.IsTag(WineHelper.WINE_INGREDIENT_TAG))
+				{
+					bottle.have++;
+					bottle.score += Wine.Worth(inside);
+				}
+			}
+			return bottle;
+		}
+	}
+
+	// ------------------------------------------------------------------ which berry goes where
+
+	internal static class Plan
+	{
+		// Shares the berries out over the bottles, in the bottles' order. Fills Bottle.give.
+		// `worths` is what each berry adds to a score.
+		public static void Make(List<Bottle> bottles, int[] worths, int perBottle, bool bestMix)
+		{
+			List<Bottle> filling = new List<Bottle>();
+			int left = worths.Length;
+			foreach (Bottle bottle in bottles)
+			{
+				if (left <= 0)
+				{
+					break;
+				}
+				bottle.need = Math.Min(perBottle - bottle.have, left);
+				if (bottle.need > 0)
+				{
+					left -= bottle.need;
+					bottle.turn = filling.Count;
+					filling.Add(bottle);
+				}
+			}
+			if (bestMix)
+			{
+				Mix(filling, worths);
+				return;
+			}
+			int next = 0;
+			foreach (Bottle bottle in filling)
+			{
+				for (int i = 0; i < bottle.need; i++)
+				{
+					bottle.give.Add(next++);
+				}
+			}
+		}
+
+		// More points over a step than any bottle can end up with.
+		private const int MAX_WASTE = 24;
+
+		// Greedy: the highest step first, and within a step the bottles that waste nothing first,
+		// the ones closest to the step leading. A bottle takes the weakest berries that fit.
+		private static void Mix(List<Bottle> filling, int[] berries)
+		{
+			// The berries of each worth, weakest worth first.
+			SortedDictionary<int, Stack<int>> stock = new SortedDictionary<int, Stack<int>>();
+			// Last in the selection ends up on top, so reverse to hand them out in order.
+			for (int i = berries.Length - 1; i >= 0; i--)
+			{
+				if (!stock.TryGetValue(berries[i], out Stack<int> pile))
+				{
+					stock[berries[i]] = pile = new Stack<int>();
+				}
+				pile.Push(i);
+			}
+			int[] worths = new int[stock.Count];
+			stock.Keys.CopyTo(worths, 0);
+
+			List<Bottle> order = new List<Bottle>(filling);
+			order.Sort((a, b) => (a.score + a.Pair != b.score + b.Pair) ? (b.score + b.Pair).CompareTo(a.score + a.Pair) : a.turn.CompareTo(b.turn));
+
+			int[] pick = new int[3];
+			foreach (int step in Wine.STEPS)
+			{
+				for (int waste = 0; waste <= MAX_WASTE; waste++)
+				{
+					foreach (Bottle bottle in order)
+					{
+						if (!bottle.planned && Pick(stock, worths, bottle.need, step + waste - bottle.score - bottle.Pair, pick))
+						{
+							Take(stock, bottle, pick);
+						}
+					}
+				}
+			}
+			// Bottles no berry can lift to the lowest step: the wine is lost either way, so they
+			// get the weakest berries.
+			foreach (Bottle bottle in order)
+			{
+				if (bottle.planned)
+				{
+					continue;
+				}
+				for (int i = 0; i < bottle.need; i++)
+				{
+					foreach (int worth in worths)
+					{
+						if (stock[worth].Count > 0)
+						{
+							bottle.give.Add(stock[worth].Pop());
+							break;
+						}
+					}
+				}
+				bottle.planned = true;
+			}
+		}
+
+		// Finds `count` berries in stock worth exactly `sum` together. Of several ways it takes the
+		// one whose best berry is the weakest, to keep the strong ones for bottles that need them.
+		private static bool Pick(SortedDictionary<int, Stack<int>> stock, int[] worths, int count, int sum, int[] pick)
+		{
+			return Search(stock, worths, worths.Length - 1, count, sum, pick, 0);
+		}
+
+		// Depth first over the worths from the highest down, taking as few of the high ones as
+		// possible first. `from` is the highest worth still allowed. Writes the pick on success.
+		private static bool Search(SortedDictionary<int, Stack<int>> stock, int[] worths, int from, int count, int sum, int[] pick, int at)
+		{
+			if (count == 0)
+			{
+				return sum == 0;
+			}
+			if (from < 0)
+			{
+				return false;
+			}
+			int worth = worths[from];
+			int have = Math.Min(stock[worth].Count, count);
+			for (int take = 0; take <= have; take++)
+			{
+				if (!Search(stock, worths, from - 1, count - take, sum - take * worth, pick, at + take))
+				{
+					continue;
+				}
+				for (int i = 0; i < take; i++)
+				{
+					pick[at + i] = worth;
+				}
+				return true;
+			}
+			return false;
+		}
+
+		private static void Take(SortedDictionary<int, Stack<int>> stock, Bottle bottle, int[] pick)
+		{
+			for (int i = 0; i < bottle.need; i++)
+			{
+				bottle.give.Add(stock[pick[i]].Pop());
+			}
+			bottle.planned = true;
+		}
+	}
+
+	// ------------------------------------------------------------------ the drop
+
+	internal sealed class Job
+	{
+		private readonly List<Bottle> bottles = new List<Bottle>();
+
+		private readonly List<GameItem> berries = new List<GameItem>();
+
+		// Yeast in the selection: packets, and the Yeast Bioreactor.
+		private readonly List<GameItem> packets = new List<GameItem>();
+
+		private GameItem bioreactor;
+
+		// A job when every selected item is a berry or yeast and the drop lands on an open wine
+		// bottle.
+		public static Job From(List<GameItemElement> selected)
+		{
+			if (selected == null || selected.Count == 0)
+			{
+				return null;
+			}
+			Job job = new Job();
+			foreach (GameItemElement element in selected)
+			{
+				if (element == null || element.IsDestroyed() || !GeneralHelper.IsItemOwned(element))
+				{
+					return null;
+				}
+				if (Wine.IsBioreactor(element))
+				{
+					job.bioreactor = element;
+				}
+				else if (Wine.IsYeastPacket(element))
+				{
+					job.packets.Add(element);
+				}
+				else if (Wine.IsBerry(element))
+				{
+					job.berries.Add(element);
+				}
+				else
+				{
+					return null;
+				}
+			}
+			GameItem target = RenderHandler.RaycastElement<GameItem>(Input.mousePosition, null);
+			if (!Wine.IsOpenBottle(target))
+			{
+				return null;
+			}
+			// The bottle dropped on comes first, then its neighbours in the container's order.
+			job.bottles.Add(Bottle.Read(target));
+			GameInventory shelf = target.parentInventory;
+			if (shelf != null)
+			{
+				List<Bottle> others = new List<Bottle>();
+				Dictionary<Bottle, int> place = new Dictionary<Bottle, int>();
+				foreach (GameItem item in shelf.childItems)
+				{
+					if (item != target && Wine.IsOpenBottle(item))
+					{
+						Bottle bottle = Bottle.Read(item);
+						SlotMarker slot = shelf.GetItemInventorySlot(item);
+						place[bottle] = (slot != null) ? slot.index : int.MaxValue;
+						others.Add(bottle);
+					}
+				}
+				others.Sort((a, b) => place[a].CompareTo(place[b]));
+				job.bottles.AddRange(others);
+			}
+			return job;
+		}
+
+		public void Run()
+		{
+			int[] worths = new int[berries.Count];
+			for (int i = 0; i < worths.Length; i++)
+			{
+				worths[i] = Wine.Worth(berries[i]);
+			}
+			Plan.Make(bottles, worths, Settings.PerBottle, Settings.BestMix);
+			int moved = 0;
+			int filled = 0;
+			foreach (Bottle bottle in bottles)
+			{
+				int before = moved;
+				foreach (int which in bottle.give)
+				{
+					GameItem berry = berries[which];
+					// TryAcceptAll returns what it could not place.
+					if (berry != null && berry.parentInventory != null && GraphUtils.TryAcceptAll(bottle.item, berry) == 0)
+					{
+						moved++;
+					}
+				}
+				if (moved > before)
+				{
+					filled++;
+				}
+			}
+			int started = (bioreactor != null || packets.Count > 0) ? Start() : 0;
+			Debug.Log("[Batch Wine] " + moved + " of " + berries.Count + " berries into " + filled + " bottles, " + started + " started");
+		}
+
+		// Hands the selection's yeast to every bottle that has its berries, and starts the ones
+		// that also have their water. The bioreactor serves them all and is never put in; without
+		// it each bottle takes one packet, with or without water, until the packets run out.
+		private int Start()
+		{
+			int started = 0;
+			int next = 0;
+			foreach (Bottle bottle in bottles)
+			{
+				if (!Wine.IsOpenBottle(bottle.item) || Wine.Berries(bottle.item, out bool yeast) < Settings.PerBottle)
+				{
+					continue;
+				}
+				if (!yeast && bioreactor == null)
+				{
+					if (next >= packets.Count || !Wine.PutIn(bottle.item, packets[next]))
+					{
+						continue;
+					}
+					next++;
+					yeast = true;
+				}
+				if (!Wine.HasWater(bottle.item))
+				{
+					continue;
+				}
+				// Yeast in the bottle does its own work.
+				if (yeast ? Wine.Start(bottle.item) : Wine.StartWithBioreactor(bottle.item, bioreactor))
+				{
+					started++;
+				}
+			}
+			return started;
+		}
+	}
+
+	internal static class Drop
+	{
+		// While the game's own drop runs for a job, the bottle takes none of the selection itself
+		// and nothing in the selection is used on it.
+		public static bool suppress;
+	}
+
+	[HarmonyPatch(typeof(ItemMultiSelectHandler), "EndGroupDrag")]
+	internal static class DropPatch
+	{
+		private static void Prefix(List<GameItemElement> ___selectedItems, out Job __state)
+		{
+			__state = Mod.enabled ? Job.From(___selectedItems) : null;
+			Drop.suppress = __state != null;
+		}
+
+		// The game's drop first puts the dragged berries back and clears the selection; then the
+		// berries are shared out.
+		private static void Finalizer(Job __state, Exception __exception)
+		{
+			Drop.suppress = false;
+			if (__state != null && __exception == null)
+			{
+				__state.Run();
+			}
+		}
+	}
+
+	[HarmonyPatch(typeof(GameItem), "MayHaveValidInventorySlot")]
+	internal static class NoSlotPatch
+	{
+		private static void Postfix(ref bool __result)
+		{
+			if (Drop.suppress)
+			{
+				__result = false;
+			}
+		}
+	}
+
+	// Other mods make the bioreactor a tool that starts the bottle it is used on.
+	[HarmonyPatch(typeof(GameItem), "MayTarget")]
+	internal static class NoUsePatch
+	{
+		[HarmonyPriority(Priority.Last)]
+		private static void Postfix(ref bool __result)
+		{
+			if (Drop.suppress)
+			{
+				__result = false;
+			}
+		}
+	}
+}

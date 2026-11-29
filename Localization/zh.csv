@@ -1,0 +1,5 @@
+# zh.csv
+cfg_per_bottle,每瓶莓果数
+cfg_per_bottle_tip,每个酒瓶放几个莓果。放三个就放不下酵母包了。
+cfg_best_mix,最优搭配
+cfg_best_mix_tip,为每个酒瓶挑选莓果，用尽量差的莓果达到最高品质。计入瓶中的水和一份酵母。
