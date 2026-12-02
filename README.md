@@ -42,3 +42,7 @@ Needs Mono's C# compiler (`csc` or `mcs`) and the game installed.
 ```
 
 Set `GAME_DIR` if the game is not in the default Steam library. Built for game version 1.0.0.16.
+
+## License
+
+MIT
