@@ -3,7 +3,7 @@
   <ID>berry_bottler</ID>
   <Name>Batch Wine</Name>
   <Author>catoverflow</Author>
-  <ModVersion>1.0.1</ModVersion>
+  <ModVersion>1.0.2</ModVersion>
   <Description>Drop a selection of berries on a wine bottle to fill every open wine bottle in that container. Select yeast too to start them fermenting.</Description>
 
   <GameVersions>
