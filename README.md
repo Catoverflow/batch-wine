@@ -41,7 +41,7 @@ Needs Mono's C# compiler (`csc` or `mcs`) and the game installed.
 ./build.sh install    # also copies it into the game's Mods folder
 ```
 
-Set `GAME_DIR` if the game is not in the default Steam library. Built for game version 1.0.0.16.
+Set `GAME_DIR` if the game is not in the default Steam library. Built for game version 1.0.1.5.
 
 ## License
 
