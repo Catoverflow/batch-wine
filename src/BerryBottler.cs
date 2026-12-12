@@ -36,6 +36,9 @@ using UnityEngine;
 // where it was, and a bottle with enough water starts with what the bioreactor would have
 // given from inside, its yeast power and the point for yeast. Yeast that is not needed stays
 // where it was.
+//
+// A selected drawer of berries or yeast packets (Item Drawer) counts as that many of them: each
+// is taken out only when it goes into a bottle, and goes back if the bottle has no room.
 namespace BerryBottler
 {
 	public class Mod : IMod
@@ -166,7 +169,7 @@ namespace BerryBottler
 		public static bool PutIn(GameItem bottle, GameItem packet)
 		{
 			// TryAcceptAll returns what it could not place.
-			return packet.parentInventory != null && GraphUtils.TryAcceptAll(bottle, packet, 1) == 0;
+			return GraphUtils.TryAcceptAll(bottle, packet, 1) == 0;
 		}
 
 		// Starts a bottle with what the bioreactor would have given from inside it.
@@ -371,14 +374,70 @@ namespace BerryBottler
 
 	// ------------------------------------------------------------------ the drop
 
+	// Item Drawer's drawers, through the two delegates it offers other mods; none when it is not
+	// running.
+	internal static class Drawers
+	{
+		private static Func<GameItem, GameItem> stored;
+
+		private static Func<GameItem, int, GameItem> take;
+
+		public static void Find()
+		{
+			stored = ModHelper.Lookup<Func<GameItem, GameItem>>("item_drawer", "stored");
+			take = ModHelper.Lookup<Func<GameItem, int, GameItem>>("item_drawer", "take");
+		}
+
+		// What a drawer holds (its unitCount is how many), or null. Read only.
+		public static GameItem Stored(GameItem item)
+		{
+			return stored?.Invoke(item);
+		}
+
+		// One taken out, lying nowhere yet, or null.
+		public static GameItem TakeOne(GameItem drawer)
+		{
+			return take?.Invoke(drawer, 1);
+		}
+	}
+
+	// One berry or yeast packet of the selection: a selected item, or one in a drawer.
+	internal sealed class Unit
+	{
+		// The selected item, or what the drawer holds (read only).
+		public GameItem item;
+
+		public GameItem drawer;
+
+		// The item to move: the selected one, or one out of the drawer.
+		public GameItem Get()
+		{
+			if (drawer == null)
+			{
+				return (item.parentInventory != null) ? item : null;
+			}
+			return Drawers.TakeOne(drawer);
+		}
+
+		// One out of the drawer that found no room goes back.
+		public void Return(GameItem taken)
+		{
+			// TryAcceptAll returns what it could not place.
+			if (drawer != null && taken != null && taken.parentInventory == null && GraphUtils.TryAcceptAll(drawer, taken) > 0)
+			{
+				GraphUtils.EmporiumTryAdd(taken);
+			}
+		}
+	}
+
 	internal sealed class Job
 	{
 		private readonly List<Bottle> bottles = new List<Bottle>();
 
-		private readonly List<GameItem> berries = new List<GameItem>();
+		private readonly List<Unit> berries = new List<Unit>();
 
 		// Yeast in the selection: packets, and the Yeast Bioreactor.
-		private readonly List<GameItem> packets = new List<GameItem>();
+		private readonly List<Unit> packets = new List<Unit>();
 
 		private GameItem bioreactor;
 
@@ -391,23 +450,37 @@ namespace BerryBottler
 				return null;
 			}
 			Job job = new Job();
+			Drawers.Find();
 			foreach (GameItemElement element in selected)
 			{
 				if (element == null || element.IsDestroyed() || !GeneralHelper.IsItemOwned(element))
 				{
 					return null;
 				}
-				if (Wine.IsBioreactor(element))
+				GameItem inside = Drawers.Stored(element);
+				if (inside != null)
+				{
+					List<Unit> into = Wine.IsBerry(inside) ? job.berries : (Wine.IsYeastPacket(inside) ? job.packets : null);
+					if (into == null)
+					{
+						return null;
+					}
+					for (int i = 0; i < inside.unitCount; i++)
+					{
+						into.Add(new Unit { item = inside, drawer = element });
+					}
+				}
+				else if (Wine.IsBioreactor(element))
 				{
 					job.bioreactor = element;
 				}
 				else if (Wine.IsYeastPacket(element))
 				{
-					job.packets.Add(element);
+					job.packets.Add(new Unit { item = element });
 				}
 				else if (Wine.IsBerry(element))
 				{
-					job.berries.Add(element);
+					job.berries.Add(new Unit { item = element });
 				}
 				else
 				{
@@ -447,7 +520,7 @@ namespace BerryBottler
 			int[] worths = new int[berries.Count];
 			for (int i = 0; i < worths.Length; i++)
 			{
-				worths[i] = Wine.Worth(berries[i]);
+				worths[i] = Wine.Worth(berries[i].item);
 			}
 			Plan.Make(bottles, worths, Settings.PerBottle, Settings.BestMix);
 			int moved = 0;
@@ -457,11 +530,16 @@ namespace BerryBottler
 				int before = moved;
 				foreach (int which in bottle.give)
 				{
-					GameItem berry = berries[which];
+					Unit unit = berries[which];
+					GameItem berry = unit.Get();
 					// TryAcceptAll returns what it could not place.
-					if (berry != null && berry.parentInventory != null && GraphUtils.TryAcceptAll(bottle.item, berry) == 0)
+					if (berry != null && GraphUtils.TryAcceptAll(bottle.item, berry) == 0)
 					{
 						moved++;
+					}
+					else
+					{
+						unit.Return(berry);
 					}
 				}
 				if (moved > before)
@@ -488,8 +566,14 @@ namespace BerryBottler
 				}
 				if (!yeast && bioreactor == null)
 				{
-					if (next >= packets.Count || !Wine.PutIn(bottle.item, packets[next]))
+					if (next >= packets.Count)
 					{
+						continue;
+					}
+					GameItem packet = packets[next].Get();
+					if (packet == null || !Wine.PutIn(bottle.item, packet))
+					{
+						packets[next].Return(packet);
 						continue;
 					}
 					next++;

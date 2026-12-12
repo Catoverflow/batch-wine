@@ -10,6 +10,10 @@ With yeast in the selection, every bottle that has its berries gets yeast as wel
 
 把酵母一起选中，莓果数量够的酒瓶还会分到酵母，其中水也够的直接开始发酵。普通酵母每瓶放入一包（水不够的也放），开始发酵时消耗；酵母生物反应器不会放进瓶里，只供水够的酒瓶使用，自身留在原处。只选酵母则只做这一步。用不上的酵母留在原处。
 
+A selected [Item Drawer](https://steamcommunity.com/sharedfiles/filedetails/?id=3849397295) of berries or yeast packets counts as that many of them. They are taken out one by one as they go into the bottles, and the rest stay in the drawer.
+
+框选的[物品抽屉](https://steamcommunity.com/sharedfiles/filedetails/?id=3849397295)里如果是莓果或酵母包，就当作选中了里面的全部莓果或酵母包。放进酒瓶时一个一个取出，用不上的留在抽屉里。
+
 ## Settings
 
 - **Berries per bottle** (1 to 3, default 2). Three leave no room for a yeast packet; the bioreactor needs none.
