@@ -3,3 +3,5 @@ cfg_per_bottle,Berries per bottle
 cfg_per_bottle_tip,How many berries each wine bottle gets. Three leave no room for a yeast packet.
 cfg_best_mix,Best mix
 cfg_best_mix_tip,Picks the berries for each bottle so it reaches the highest quality with the weakest berries that do. Counts the water in the bottle and one yeast.
+cfg_fast_redraw,Redraw once per drop
+cfg_fast_redraw_tip,Redraws each container once when a drop is done, not after every bottle. Much faster with many bottles.

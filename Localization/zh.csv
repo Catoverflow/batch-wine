@@ -3,3 +3,5 @@ cfg_per_bottle,每瓶莓果数
 cfg_per_bottle_tip,每个酒瓶放几个莓果。放三个就放不下酵母包了。
 cfg_best_mix,最优搭配
 cfg_best_mix_tip,为每个酒瓶挑选莓果，用尽量差的莓果达到最高品质。计入瓶中的水和一份酵母。
+cfg_fast_redraw,每次拖放只重画一次
+cfg_fast_redraw_tip,一次拖放处理完后才重画各个容器，不再每处理一个酒瓶就重画一次。酒瓶多时快得多。

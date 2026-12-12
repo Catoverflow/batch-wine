@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
 
@@ -55,12 +56,14 @@ namespace BerryBottler
 		public void OnEnable()
 		{
 			enabled = true;
+			Redraw.Apply(Settings.FastRedraw);
 		}
 
 		public void OnDisable()
 		{
 			enabled = false;
 			Drop.suppress = false;
+			Redraw.Apply(false);
 		}
 	}
 
@@ -74,15 +77,21 @@ namespace BerryBottler
 
 		public static ConfigEntry<bool> bestMix;
 
+		public static ConfigEntry<bool> fastRedraw;
+
 		public static int PerBottle => (perBottle != null && int.TryParse(perBottle.Value, out int count)) ? Mathf.Clamp(count, 1, 3) : 2;
 
 		public static bool BestMix => bestMix == null || bestMix.Value;
+
+		public static bool FastRedraw => fastRedraw == null || fastRedraw.Value;
 
 		public static void Init()
 		{
 			ModConfig config = ModConfig.For(Mod.ID);
 			perBottle = config.Define("PerBottle", "2", "Wine", () => L("cfg_per_bottle"), COUNTS, () => L("cfg_per_bottle_tip"), false);
 			bestMix = config.Define("BestMix", true, "Wine", () => L("cfg_best_mix"), () => L("cfg_best_mix_tip"), false);
+			fastRedraw = config.Define("FastRedraw", true, "Wine", () => L("cfg_fast_redraw"), () => L("cfg_fast_redraw_tip"), false);
+			fastRedraw.OnChanged += on => Redraw.Apply(on && Mod.enabled);
 		}
 
 		private static string L(string key)
@@ -517,6 +526,23 @@ namespace BerryBottler
 
 		public void Run()
 		{
+			System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+			string done = null;
+			Redraw.Hold();
+			try
+			{
+				done = Share();
+			}
+			finally
+			{
+				Redraw.Release();
+				Debug.Log("[Batch Wine] " + done + " in " + watch.ElapsedMilliseconds + " ms");
+			}
+		}
+
+		// What was done, for the log.
+		private string Share()
+		{
 			int[] worths = new int[berries.Count];
 			for (int i = 0; i < worths.Length; i++)
 			{
@@ -548,7 +574,7 @@ namespace BerryBottler
 				}
 			}
 			int started = (bioreactor != null || packets.Count > 0) ? Start() : 0;
-			Debug.Log("[Batch Wine] " + moved + " of " + berries.Count + " berries into " + filled + " bottles, " + started + " started");
+			return moved + " of " + berries.Count + " berries into " + filled + " bottles, " + started + " started";
 		}
 
 		// Hands the selection's yeast to every bottle that has its berries, and starts the ones
@@ -590,6 +616,116 @@ namespace BerryBottler
 				}
 			}
 			return started;
+		}
+	}
+
+	// Every change to an item (a berry in, a tag written, a packet used up) makes the game redraw
+	// the whole grid the item lies in: with a hundred bottles side by side, each change redraws a
+	// hundred bottles. While a job runs, such a redraw is noted instead and done once at the end,
+	// in the same frame. What the game computes is unchanged; only the drawing waits.
+	//
+	// The two prefixes are on while the setting is (by default). Pa's optimization steps back from
+	// its own redraw savings while another mod patches these methods, unless it lists this one.
+	internal static class Redraw
+	{
+		private static readonly MethodInfo grid = AccessTools.Method(typeof(GameGridInventory), nameof(GameGridInventory.Validate), Type.EmptyTypes);
+
+		// A storage bay's grid is not a GameGridInventory; its Validate() calls this one.
+		private static readonly MethodInfo bay = AccessTools.Method(typeof(GameGridScrollableInventory), nameof(GameGridScrollableInventory.Validate), new Type[] { typeof(bool) });
+
+		private static Harmony harmony;
+
+		private static bool patched;
+
+		// Null while nothing is held.
+		private static HashSet<GameInventory> held;
+
+		// Puts the prefixes on or takes them off.
+		public static void Apply(bool on)
+		{
+			if (on == patched || grid == null || bay == null)
+			{
+				return;
+			}
+			try
+			{
+				if (harmony == null)
+				{
+					harmony = new Harmony(Mod.ID + ".redraw");
+				}
+				if (on)
+				{
+					harmony.Patch(grid, new HarmonyMethod(typeof(Redraw), nameof(GridPrefix)));
+					harmony.Patch(bay, new HarmonyMethod(typeof(Redraw), nameof(BayPrefix)));
+				}
+				else
+				{
+					harmony.UnpatchAll(harmony.Id);
+				}
+				patched = on;
+			}
+			catch (Exception e)
+			{
+				Debug.LogWarning("[Batch Wine] redraw patches: " + e.Message);
+				try
+				{
+					harmony?.UnpatchAll(harmony.Id);
+				}
+				catch (Exception)
+				{
+				}
+				patched = false;
+			}
+		}
+
+		public static void Hold()
+		{
+			if (patched)
+			{
+				held = new HashSet<GameInventory>();
+			}
+		}
+
+		public static void Release()
+		{
+			HashSet<GameInventory> grids = held;
+			held = null;
+			if (grids == null)
+			{
+				return;
+			}
+			foreach (GameInventory inventory in grids)
+			{
+				try
+				{
+					inventory.Validate();
+				}
+				catch (Exception e)
+				{
+					Debug.LogException(e);
+				}
+			}
+		}
+
+		private static bool GridPrefix(GameGridInventory __instance)
+		{
+			return !Defer(__instance);
+		}
+
+		private static bool BayPrefix(GameGridScrollableInventory __instance)
+		{
+			return !Defer(__instance);
+		}
+
+		// True if the redraw is to wait.
+		private static bool Defer(GameInventory inventory)
+		{
+			if (held == null)
+			{
+				return false;
+			}
+			held.Add(inventory);
+			return true;
 		}
 	}
 

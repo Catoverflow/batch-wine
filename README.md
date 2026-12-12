@@ -18,6 +18,7 @@ A selected [Item Drawer](https://steamcommunity.com/sharedfiles/filedetails/?id=
 
 - **Berries per bottle** (1 to 3, default 2). Three leave no room for a yeast packet; the bioreactor needs none.
 - **Best mix** (default on). Picks the berries for each bottle so it reaches the highest quality with the weakest berries that do. It counts the water already in the bottle and one yeast; a bottle without water yet is taken to get the purest.
+- **Redraw once per drop** (default on). The game redraws a whole container for every change to an item in it, so with many bottles side by side a drop redrew every bottle hundreds of times. With this on, each container is redrawn once when the drop is done. Mods that keep their own redraw savings off while another mod patches the game's redraw (Pa's optimization) do so while this is on.
 
 ## How the game scores a bottle
 
