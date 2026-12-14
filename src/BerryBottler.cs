@@ -38,8 +38,9 @@ using UnityEngine;
 // given from inside, its yeast power and the point for yeast. Yeast that is not needed stays
 // where it was.
 //
-// A selected drawer of berries or yeast packets (Item Drawer) counts as that many of them: each
-// is taken out only when it goes into a bottle, and goes back if the bottle has no room.
+// A selected stack of berries or yeast packets (other mods stack them) counts as that many of
+// them, and so does a selected drawer of them (Item Drawer): each is taken off only when it goes
+// into a bottle, and goes back if the bottle has no room.
 namespace BerryBottler
 {
 	public class Mod : IMod
@@ -410,29 +411,50 @@ namespace BerryBottler
 		}
 	}
 
-	// One berry or yeast packet of the selection: a selected item, or one in a drawer.
+	// One berry or yeast packet of the selection: a selected item, one of a selected stack, or
+	// one in a drawer.
 	internal sealed class Unit
 	{
-		// The selected item, or what the drawer holds (read only).
+		// The selected item or stack, or what the drawer holds (read only).
 		public GameItem item;
 
 		public GameItem drawer;
 
-		// The item to move: the selected one, or one out of the drawer.
+		// The item to move: the selected one, or one off the stack or out of the drawer.
 		public GameItem Get()
 		{
-			if (drawer == null)
+			if (drawer != null)
 			{
-				return (item.parentInventory != null) ? item : null;
+				return Drawers.TakeOne(drawer);
 			}
-			return Drawers.TakeOne(drawer);
+			if (item.parentInventory == null)
+			{
+				return null;
+			}
+			// The last of a stack moves as itself. The others are split off the way the game's
+			// own drop splits a stack, which is where a stacking mod gives the new item the
+			// stack's condition.
+			if (item.unitCount <= 1)
+			{
+				return item;
+			}
+			return (item.MaxNumRemove() > 0) ? item.GetSplitItem(1) : null;
 		}
 
-		// One out of the drawer that found no room goes back.
+		// One off the stack or out of the drawer that found no room goes back.
 		public void Return(GameItem taken)
 		{
+			if (taken == null || taken == item || taken.parentInventory != null)
+			{
+				return;
+			}
+			if (drawer == null)
+			{
+				item.SetUnitCount(item.unitCount + taken.unitCount);
+				taken.Destroy();
+			}
 			// TryAcceptAll returns what it could not place.
-			if (drawer != null && taken != null && taken.parentInventory == null && GraphUtils.TryAcceptAll(drawer, taken) > 0)
+			else if (GraphUtils.TryAcceptAll(drawer, taken) > 0)
 			{
 				GraphUtils.EmporiumTryAdd(taken);
 			}
@@ -483,17 +505,18 @@ namespace BerryBottler
 				{
 					job.bioreactor = element;
 				}
-				else if (Wine.IsYeastPacket(element))
-				{
-					job.packets.Add(new Unit { item = element });
-				}
-				else if (Wine.IsBerry(element))
-				{
-					job.berries.Add(new Unit { item = element });
-				}
 				else
 				{
-					return null;
+					List<Unit> into = Wine.IsYeastPacket(element) ? job.packets : (Wine.IsBerry(element) ? job.berries : null);
+					if (into == null)
+					{
+						return null;
+					}
+					// A stack counts as that many.
+					for (int i = 0; i < Math.Max(element.unitCount, 1); i++)
+					{
+						into.Add(new Unit { item = element });
+					}
 				}
 			}
 			GameItem target = RenderHandler.RaycastElement<GameItem>(Input.mousePosition, null);
