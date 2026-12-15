@@ -384,18 +384,23 @@ namespace BerryBottler
 
 	// ------------------------------------------------------------------ the drop
 
-	// Item Drawer's drawers, through the two delegates it offers other mods; none when it is not
+	// Item Drawer's drawers, through the delegates it offers other mods; none when it is not
 	// running.
 	internal static class Drawers
 	{
 		private static Func<GameItem, GameItem> stored;
 
+		private static Func<GameItem, int, (GameItem item, bool stays)> withdraw;
+
+		// Item Drawer before 0.9.13 has only take, which it has since deprecated: this goes when
+		// take does.
 		private static Func<GameItem, int, GameItem> take;
 
 		public static void Find()
 		{
 			stored = ModHelper.Lookup<Func<GameItem, GameItem>>("item_drawer", "stored");
-			take = ModHelper.Lookup<Func<GameItem, int, GameItem>>("item_drawer", "take");
+			withdraw = ModHelper.Lookup<Func<GameItem, int, (GameItem item, bool stays)>>("item_drawer", "withdraw");
+			take = withdraw == null ? ModHelper.Lookup<Func<GameItem, int, GameItem>>("item_drawer", "take") : null;
 		}
 
 		// What a drawer holds (its unitCount is how many), or null. Read only.
@@ -404,9 +409,11 @@ namespace BerryBottler
 			return stored?.Invoke(item);
 		}
 
-		// One taken out, lying nowhere yet, or null.
+		// One taken out, lying nowhere yet, or null. Each drop looks the drawers up again
+		// (Find), so whether the drawer stays does not matter here.
 		public static GameItem TakeOne(GameItem drawer)
 		{
+			if (withdraw != null) return withdraw(drawer, 1).item;
 			return take?.Invoke(drawer, 1);
 		}
 	}
