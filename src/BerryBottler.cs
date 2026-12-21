@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
@@ -30,13 +31,14 @@ using UnityEngine;
 // The move itself is the game's: each berry goes into its bottle the way a drop would put it.
 //
 // Yeast in the selection is handed out as well, after the berries, to every bottle that has as
-// many berries as the setting says. A yeast packet is put into the bottle, one each; a bottle
-// with no room for one is left alone. A bottle that also has enough water then starts
-// fermenting, and the game uses the packet up. The Yeast Bioreactor is yeast that is not used
-// up (the game throws it back out of the bottle at the start), so it is never put in: it stays
-// where it was, and a bottle with enough water starts with what the bioreactor would have
-// given from inside, its yeast power and the point for yeast. Yeast that is not needed stays
-// where it was.
+// many berries as the setting says. A yeast packet is put into the bottle, one each, the
+// strongest first (Super Yeast ferments in one day, Yeast in two); a bottle with no room for
+// one is left alone. A bottle that also has enough water then starts fermenting, and the game
+// uses the packet up. The Yeast Bioreactor is yeast that is not used up (the game throws it
+// back out of the bottle at the start), so it is never put in: it stays where it was, and a
+// bottle with enough water and no packet starts with what the bioreactor would have given from
+// inside, its yeast power and the point for yeast. With the bioreactor selected, only packets
+// stronger than it are put in. Yeast that is not needed stays where it was.
 //
 // A selected stack of berries or yeast packets (other mods stack them) counts as that many of
 // them, and so does a selected drawer of them (Item Drawer): each is taken off only when it goes
@@ -146,6 +148,12 @@ namespace BerryBottler
 			return item != null && item.IsTag(WineHelper.WINE_YEAST_TAG) && !item.IsTag(WineHelper.WINE_YEAST_REUSABLE_TAG);
 		}
 
+		// How much a yeast takes off the fermentation time left each day (4 at the start).
+		public static int Power(GameItem yeast)
+		{
+			return yeast.GetTagReadonly(WineHelper.WINE_YEAST_POWER_INT).GetInt();
+		}
+
 		// How many berries a bottle holds. `yeast` is whether it holds yeast.
 		public static int Berries(GameItem bottle, out bool yeast)
 		{
@@ -185,7 +193,7 @@ namespace BerryBottler
 		// Starts a bottle with what the bioreactor would have given from inside it.
 		public static bool StartWithBioreactor(GameItem bottle, GameItem bioreactor)
 		{
-			int power = bioreactor.GetTagReadonly(WineHelper.WINE_YEAST_POWER_INT).GetInt();
+			int power = Power(bioreactor);
 			bottle.ModifyTag(WineHelper.WINE_YEAST_POWER_INT, state => state.Enable().SetInt(power));
 			if (!Start(bottle))
 			{
@@ -608,10 +616,14 @@ namespace BerryBottler
 		}
 
 		// Hands the selection's yeast to every bottle that has its berries, and starts the ones
-		// that also have their water. The bioreactor serves them all and is never put in; without
-		// it each bottle takes one packet, with or without water, until the packets run out.
+		// that also have their water. Each bottle takes one packet, with or without water, the
+		// strongest first, until the packets run out. The bioreactor is never put in: it serves
+		// the bottles that get no packet, and packets no stronger than it are not used.
 		private int Start()
 		{
+			// In the selection's order within a strength.
+			int weakest = (bioreactor != null) ? Wine.Power(bioreactor) : int.MinValue;
+			List<Unit> stock = packets.Where(unit => Wine.Power(unit.item) > weakest).OrderByDescending(unit => Wine.Power(unit.item)).ToList();
 			int started = 0;
 			int next = 0;
 			foreach (Bottle bottle in bottles)
@@ -620,22 +632,20 @@ namespace BerryBottler
 				{
 					continue;
 				}
-				if (!yeast && bioreactor == null)
+				if (!yeast && next < stock.Count)
 				{
-					if (next >= packets.Count)
+					GameItem packet = stock[next].Get();
+					if (packet != null && Wine.PutIn(bottle.item, packet))
 					{
-						continue;
+						next++;
+						yeast = true;
 					}
-					GameItem packet = packets[next].Get();
-					if (packet == null || !Wine.PutIn(bottle.item, packet))
+					else
 					{
-						packets[next].Return(packet);
-						continue;
+						stock[next].Return(packet);
 					}
-					next++;
-					yeast = true;
 				}
-				if (!Wine.HasWater(bottle.item))
+				if ((!yeast && bioreactor == null) || !Wine.HasWater(bottle.item))
 				{
 					continue;
 				}
