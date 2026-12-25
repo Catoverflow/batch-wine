@@ -206,17 +206,19 @@ namespace BerryBottler
 			int power = Power(bioreactor);
 			bool scored = bottle.IsTag(WineHelper.WINE_SCORE_INT);
 			bool counterfeit = IsIllegal(bioreactor) && !bottle.IsTag(WineHelper.WINE_COUNTERFEIT_TAG);
-			bottle.ModifyTag(WineHelper.WINE_YEAST_POWER_INT, state => state.Enable().SetInt(power));
-			bottle.ModifyTag(WineHelper.WINE_SCORE_INT, state => state.Enable().SetInt(state.GetInt() + 1));
+			bottle.ModifyTag(WineHelper.WINE_YEAST_POWER_INT, state => state.Enable().SetInt(power), skipValidate: true);
+			bottle.ModifyTag(WineHelper.WINE_SCORE_INT, state => state.Enable().SetInt(state.GetInt() + 1), skipValidate: true);
 			if (counterfeit)
 			{
-				bottle.EnableTag(WineHelper.WINE_COUNTERFEIT_TAG);
+				bottle.EnableTag(WineHelper.WINE_COUNTERFEIT_TAG, skipValidate: true);
 			}
+			// The start reads these; it redraws the bottle itself.
+			bottle.SyncModifiedState();
 			if (Start(bottle))
 			{
 				return true;
 			}
-			bottle.ModifyTag(WineHelper.WINE_YEAST_POWER_INT, state => state.Disable());
+			bottle.ModifyTag(WineHelper.WINE_YEAST_POWER_INT, state => state.Disable(), skipValidate: true);
 			bottle.ModifyTag(WineHelper.WINE_SCORE_INT, state =>
 			{
 				state.SetInt(state.GetInt() - 1);
@@ -224,11 +226,12 @@ namespace BerryBottler
 				{
 					state.Disable();
 				}
-			});
+			}, skipValidate: true);
 			if (counterfeit)
 			{
-				bottle.DisableTag(WineHelper.WINE_COUNTERFEIT_TAG);
+				bottle.DisableTag(WineHelper.WINE_COUNTERFEIT_TAG, skipValidate: true);
 			}
+			bottle.ValidateShapeState();
 			return false;
 		}
 
