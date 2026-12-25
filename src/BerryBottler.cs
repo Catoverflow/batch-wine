@@ -26,7 +26,8 @@ using UnityEngine;
 // So points above a step are wasted until the next step. With "Best mix" on, the mod picks the
 // berries for each bottle so that as many bottles as possible reach the highest step with the
 // weakest berries that do it. It counts the water already in the bottle and one yeast; a bottle
-// without water yet is taken to get the purest.
+// without water yet is taken to get the purest. Points that other mods add to every wine (a
+// brewing upgrade) are measured on a spare bottle and counted too.
 //
 // The move itself is the game's: each berry goes into its bottle the way a drop would put it.
 //
@@ -37,7 +38,8 @@ using UnityEngine;
 // uses the packet up. The Yeast Bioreactor is yeast that is not used up (the game throws it
 // back out of the bottle at the start), so it is never put in: it stays where it was, and a
 // bottle with enough water and no packet starts with what the bioreactor would have given from
-// inside, its yeast power and the point for yeast. With the bioreactor selected, only packets
+// inside: its yeast power, the point for yeast, and counterfeit wine if it is a synthetic one
+// (other mods have those). Any item with the game's yeast tags counts. With the bioreactor selected, only packets
 // stronger than it are put in. Yeast that is not needed stays where it was.
 //
 // A selected stack of berries or yeast packets (other mods stack them) counts as that many of
@@ -190,18 +192,67 @@ namespace BerryBottler
 			return GraphUtils.TryAcceptAll(bottle, packet, 1) == 0;
 		}
 
-		// Starts a bottle with what the bioreactor would have given from inside it.
+		// Yeast that makes counterfeit wine.
+		public static bool IsIllegal(GameItem yeast)
+		{
+			return yeast.IsTag(WineHelper.WINE_YEAST_ILLEGAL_TAG);
+		}
+
+		// Starts a bottle with what the bioreactor would have given from inside it: its power, a
+		// point, and counterfeit wine if it is that kind. All of it is on the bottle before the
+		// start, where the game (and any mod that adds to the start) finds it.
 		public static bool StartWithBioreactor(GameItem bottle, GameItem bioreactor)
 		{
 			int power = Power(bioreactor);
+			bool scored = bottle.IsTag(WineHelper.WINE_SCORE_INT);
+			bool counterfeit = IsIllegal(bioreactor) && !bottle.IsTag(WineHelper.WINE_COUNTERFEIT_TAG);
 			bottle.ModifyTag(WineHelper.WINE_YEAST_POWER_INT, state => state.Enable().SetInt(power));
-			if (!Start(bottle))
-			{
-				bottle.ModifyTag(WineHelper.WINE_YEAST_POWER_INT, state => state.Disable());
-				return false;
-			}
 			bottle.ModifyTag(WineHelper.WINE_SCORE_INT, state => state.Enable().SetInt(state.GetInt() + 1));
-			return true;
+			if (counterfeit)
+			{
+				bottle.EnableTag(WineHelper.WINE_COUNTERFEIT_TAG);
+			}
+			if (Start(bottle))
+			{
+				return true;
+			}
+			bottle.ModifyTag(WineHelper.WINE_YEAST_POWER_INT, state => state.Disable());
+			bottle.ModifyTag(WineHelper.WINE_SCORE_INT, state =>
+			{
+				state.SetInt(state.GetInt() - 1);
+				if (!scored)
+				{
+					state.Disable();
+				}
+			});
+			if (counterfeit)
+			{
+				bottle.DisableTag(WineHelper.WINE_COUNTERFEIT_TAG);
+			}
+			return false;
+		}
+
+		// What other mods add to every wine's score when it starts (a brewing upgrade). Asked of the
+		// game itself: an empty bottle that lies nowhere is started, and what its score has beyond
+		// the game's own rules is theirs.
+		public static int Bonus()
+		{
+			GameItem bottle = null;
+			try
+			{
+				bottle = DirectoryMaster.Item("wine_bottle");
+				int own = bottle.GetTagReadonly(WineHelper.WINE_SCORE_INT).GetInt() + WineHelper.GetWaterQualityScore(bottle);
+				return Start(bottle) ? bottle.GetTagReadonly(WineHelper.WINE_SCORE_INT).GetInt() - own : 0;
+			}
+			catch (Exception e)
+			{
+				Debug.LogWarning("[Batch Wine] score bonus: " + e.Message);
+				return 0;
+			}
+			finally
+			{
+				bottle?.Destroy();
+			}
 		}
 	}
 
@@ -518,7 +569,12 @@ namespace BerryBottler
 				}
 				else if (Wine.IsBioreactor(element))
 				{
-					job.bioreactor = element;
+					// Of several the strongest, and of equals the one that makes no counterfeit wine.
+					GameItem best = job.bioreactor;
+					if (best == null || Wine.Power(element) > Wine.Power(best) || (Wine.Power(element) == Wine.Power(best) && Wine.IsIllegal(best)))
+					{
+						job.bioreactor = element;
+					}
 				}
 				else
 				{
@@ -586,6 +642,11 @@ namespace BerryBottler
 			{
 				worths[i] = Wine.Worth(berries[i].item);
 			}
+			int bonus = (berries.Count > 0 && Settings.BestMix) ? Wine.Bonus() : 0;
+			foreach (Bottle bottle in bottles)
+			{
+				bottle.score += bonus;
+			}
 			Plan.Make(bottles, worths, Settings.PerBottle, Settings.BestMix);
 			int moved = 0;
 			int filled = 0;
@@ -612,7 +673,7 @@ namespace BerryBottler
 				}
 			}
 			int started = (bioreactor != null || packets.Count > 0) ? Start() : 0;
-			return moved + " of " + berries.Count + " berries into " + filled + " bottles, " + started + " started";
+			return moved + " of " + berries.Count + " berries into " + filled + " bottles, " + started + " started" + (bonus != 0 ? ", other mods add " + bonus + " to the score" : "");
 		}
 
 		// Hands the selection's yeast to every bottle that has its berries, and starts the ones
