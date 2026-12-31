@@ -493,6 +493,10 @@ def main():
             print("  Steam was not ready (NotLoggedOn); trying again in a few seconds")
             pump(lib, 5)
             outcome = submit()
+        if outcome.result == 16:
+            # Seen 2026-12-30: Steam answered Timeout while committing, and the update was there.
+            fail("Steam answered Timeout. The update may have gone through all the same: look at the item's "
+                 "change notes before sending anything again.")
         if outcome.result != 1:
             fail("Steam refused the update: " + result_name(outcome.result))
         if (created or args.text or args.text_only) and not args.tags_only:
